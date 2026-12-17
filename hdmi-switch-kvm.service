@@ -1,0 +1,12 @@
+[Unit]
+Description=hdmi-switch-kvm: forward keyboard/mouse to the receiver when the HDMI connector disconnects
+After=graphical-session.target
+
+[Service]
+EnvironmentFile=%h/.config/hdmi-switch-kvm/config.env
+ExecStart=/usr/bin/python3 %h/.local/bin/hdmi-switch-kvm.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
