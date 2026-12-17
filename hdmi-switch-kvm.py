@@ -18,9 +18,14 @@ Configuration (environment variables, see config.env.example):
   SSH_BIN      ssh binary                     (default: /usr/bin/ssh)
   SSH_OPTS     extra ssh options              (default: BatchMode, keepalives)
   REMOTE_CMD   command run on the receiver    (default: python3 "$HOME/.local/bin/hdmi-switch-kvm-recv.py")
+  REMOTE_PAUSE_UNIT  optional systemd --user unit on the receiver to stop
+                     while forwarding (and start again afterwards), e.g.
+                     lan-mouse.service whose edge capture would otherwise
+                     grab the injected pointer at the receiver's screen edge
 """
 import os
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -42,8 +47,47 @@ REMOTE_CMD = os.environ.get(
     "REMOTE_CMD", 'python3 "$HOME/.local/bin/hdmi-switch-kvm-recv.py"'
 )
 SSH_CMD = [SSH_BIN, *SSH_OPTS, REMOTE, REMOTE_CMD]
+REMOTE_PAUSE_UNIT = os.environ.get("REMOTE_PAUSE_UNIT", "")
 
 EVENT = struct.Struct("<BHHi")  # class (1=keyboard, 2=pointer), type, code, value
+
+
+def _remote_systemctl_action(action):
+    """Run `systemctl --user <action> <REMOTE_PAUSE_UNIT>` on the receiver."""
+    cmd = (
+        "export XDG_RUNTIME_DIR=/run/user/$(id -u); "
+        "export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; "
+        "systemctl --user %s %s" % (action, shlex.quote(REMOTE_PAUSE_UNIT))
+    )
+    return subprocess.run(
+        [SSH_BIN, *SSH_OPTS, REMOTE, cmd],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, timeout=15,
+    )
+
+
+def pause_receiver_unit():
+    """Stop REMOTE_PAUSE_UNIT on the receiver if it is active.
+
+    Returns True if it was active (so it should be started again later).
+    """
+    if not REMOTE_PAUSE_UNIT:
+        return False
+    try:
+        active = _remote_systemctl_action("is-active").stdout.strip() == "active"
+        if active:
+            _remote_systemctl_action("stop")
+        return active
+    except Exception:
+        return False
+
+
+def resume_receiver_unit():
+    if REMOTE_PAUSE_UNIT:
+        try:
+            _remote_systemctl_action("start")
+        except Exception:
+            pass
 
 
 def log(msg):
@@ -90,6 +134,11 @@ def open_devices():
 
 
 def run_forward():
+    # Pause a receiver-side edge-capturing KVM (e.g. lan-mouse) so it does not
+    # grab the pointer when the injected cursor reaches a screen edge there.
+    unit_was_active = pause_receiver_unit()
+    if REMOTE_PAUSE_UNIT and unit_was_active:
+        log("paused receiver unit: %s" % REMOTE_PAUSE_UNIT)
     try:
         ssh = subprocess.Popen(
             SSH_CMD,
@@ -99,11 +148,15 @@ def run_forward():
         )
     except OSError as e:
         log("ssh failed: %s" % e)
+        if unit_was_active:
+            resume_receiver_unit()
         return
     devs = open_devices()
     if not devs:
         log("no accessible keyboard/mouse in /dev/input (uaccess ACL missing?)")
         ssh.kill()
+        if unit_was_active:
+            resume_receiver_unit()
         return
     by_fd = {d.fd: (d, cls) for d, cls in devs}
     stdin = ssh.stdin
@@ -150,6 +203,9 @@ def run_forward():
                 ssh.kill()
             except Exception:
                 pass
+        if unit_was_active:
+            resume_receiver_unit()
+            log("resumed receiver unit: %s" % REMOTE_PAUSE_UNIT)
         log("forwarding OFF")
 
 

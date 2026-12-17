@@ -41,6 +41,13 @@ virtual devices with `/dev/uinput` (`hdmi-switch-kvm-keyboard`,
 `hdmi-switch-kvm-mouse`) and writes the received events into them. On EOF it
 releases every key/button still held and removes the virtual devices.
 
+If the receiver runs an edge-capturing KVM such as `lan-mouse`, set
+`REMOTE_PAUSE_UNIT=lan-mouse.service`: the sender stops that user unit over SSH
+before forwarding and starts it again afterwards. Without this, the injected
+pointer reaching a screen edge on the receiver gets grabbed by that other KVM
+(which is waiting for a peer that is not sending anything) and mouse/keyboard
+appear to die there.
+
 Because the sender grabs the devices at kernel level, its own desktop can be
 completely headless (or locked, or have no monitor) while forwarding.
 
@@ -114,6 +121,7 @@ SSH target of the receiver, and you are done.
 | `SSH_BIN` | ssh binary (default `/usr/bin/ssh`) |
 | `SSH_OPTS` | extra ssh options (default `BatchMode=yes`, `ConnectTimeout=5`, keepalives) |
 | `REMOTE_CMD` | command run on the receiver (default `python3 "$HOME/.local/bin/hdmi-switch-kvm-recv.py"`) |
+| `REMOTE_PAUSE_UNIT` | optional `systemd --user` unit on the receiver to stop while forwarding and start again afterwards (e.g. `lan-mouse.service`) |
 
 Manual test without systemd (logs on stderr):
 
@@ -143,7 +151,10 @@ contains `connected` or `disconnected`.
   when the SSH stream closes.
 - If the sender runs `lan-mouse`/similar for edge-crossing, it can coexist: this
   tool grabs the evdev devices so no pointer events reach the compositor while
-  forwarding.
+  forwarding. On the **receiver** side, pause such tools while forwarding with
+  `REMOTE_PAUSE_UNIT` (see above): the receiver's edge capture would otherwise
+  swallow the injected pointer when it touches a screen edge (for example the
+  edge facing the sender's desktop).
 - `python-evdev` is imported as `evdev`; on Debian/Ubuntu install
   `python3-evdev`.
 
